@@ -40,7 +40,11 @@ public class Program
         {
             options.AddPolicy(FrontendCorsPolicy, policy =>
             {
-                policy.WithOrigins("http://localhost:5173", "http://127.0.0.1:5173")
+                // Front-end addresses allowed to call the API (Cors:AllowedOrigins in appsettings).
+                // On the EC2 server the front-end and the API share the same address, so CORS is not needed there.
+                var allowedOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>()
+                    ?? ["http://localhost:5173", "http://127.0.0.1:5173"];
+                policy.WithOrigins(allowedOrigins)
                     .AllowAnyHeader()
                     .AllowAnyMethod();
             });
@@ -48,24 +52,32 @@ public class Program
 
         var app = builder.Build();
 
-        if (app.Environment.IsDevelopment())
-        {
-            // Creates/updates the PostgreSQL tables from the EF Core migrations (Migrations folder).
-            using (var scope = app.Services.CreateScope())
-            {
-                try
-                {
-                    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-                    db.Database.Migrate();
-                    // Demo accounts used by the front-end login screens (only when the database is empty).
-                    DbSeeder.Seed(db);
-                }
-                catch (Exception ex)
-                {
-                    app.Logger.LogError(ex, "Could not apply database migrations or seed data. Check the connection string and whether PostgreSQL is running.");
-                }
-            }
+        // Each feature is on in Development and can be turned on elsewhere through configuration,
+        // e.g. the environment variables Database__ApplyMigrationsOnStartup=true on the EC2 server.
+        var isDevelopment = app.Environment.IsDevelopment();
+        var applyMigrations = app.Configuration.GetValue("Database:ApplyMigrationsOnStartup", isDevelopment);
+        var seedDemoData = app.Configuration.GetValue("Database:SeedDemoData", isDevelopment);
+        var swaggerEnabled = app.Configuration.GetValue("Swagger:Enabled", isDevelopment);
 
+        if (applyMigrations || seedDemoData)
+        {
+            using var scope = app.Services.CreateScope();
+            try
+            {
+                var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                // Creates/updates the PostgreSQL tables from the EF Core migrations (Migrations folder).
+                if (applyMigrations) db.Database.Migrate();
+                // Demo accounts used by the front-end login screens (only when the database is empty).
+                if (seedDemoData) DbSeeder.Seed(db);
+            }
+            catch (Exception ex)
+            {
+                app.Logger.LogError(ex, "Could not apply database migrations or seed data. Check the connection string and whether PostgreSQL is running.");
+            }
+        }
+
+        if (swaggerEnabled)
+        {
             app.UseSwagger();
             app.UseSwaggerUI();
         }
